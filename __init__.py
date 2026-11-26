@@ -421,7 +421,7 @@ register_folders()
 # 2. АВТО-СКАЧИВАНИЕ LLAMA-SERVER.EXE
 # =======================================================================
 
-LLAMA_CPP_RELEASE_TAG = "b12521"
+LLAMA_CPP_RELEASE_TAG = "b12760"
 PACKAGE_ROOT = Path(__file__).resolve().parent
 VENDOR_ROOT = PACKAGE_ROOT / "vendor" / "llama.cpp"
 # Локальный кеш списка ассетов релиза. Release-assets на GitHub неизменны,
@@ -1305,6 +1305,13 @@ class LlamaCPPSubprocessNode(comfy_io.ComfyNode):
                                      "Для MoE-моделей используйте n_cpu_moe_layers (эксперты) — у них dense-FFN обычно маленький/шаред и выгода почти нулевая. "
                                      "0 = не передавать. Логика как у -ngl, но режет только FFN: внимание и KV-cache остаются на GPU. "
                                      "Изменение требует перезапуска сервера."),
+                # --- ЧЕКБОКС ДОБАВЛЕН ПОСЛЕДНИМ ВИДЖЕТОМ ради совместимости старых воркфлоу/процессов ---
+                comfy_io.Boolean.Input("no_mmproj_offload", default=False,
+                                tooltip="Держать mmproj (Vision-проектор) на процессоре (--no-mmproj-offload) вместо выгрузки в VRAM. "
+                                        "Освобождает видеопамять под языковую модель / KV-cache; Vision-энкодер считается на CPU и работает медленнее, "
+                                        "но для коротких промптов разница обычно небольшая. Полезно, когда VRAM впритык. "
+                                        "Требуется свежая сборка llama.cpp (флаг --no-mmproj-offload). "
+                                        "Действует только если выбран mmproj; изменение требует перезапуска сервера."),
                 # MoE-офлоад ЧЕРНОВИКА (--spec-draft-n-cpu-moe) переехал в ноду LlamaCPP Speculative Settings
                 # (виджет spec_draft_n_cpu_moe, добавлен там ПОСЛЕДНИМ ради совместимости старых воркфлоу).
             ],
@@ -1341,7 +1348,8 @@ class LlamaCPPSubprocessNode(comfy_io.ComfyNode):
                 disable_vram_reserve=False,
                 # добавлен ПОСЛЕДНИМ ради обратной совместимости старых воркфлоу (позиции виджетов)
                 moe_cache_mib=0,
-                n_cpu_ffn_layers=0) -> comfy_io.NodeOutput:
+                n_cpu_ffn_layers=0,
+                no_mmproj_offload=False) -> comfy_io.NodeOutput:
         
         global ACTIVE_SERVERS, ORIGINAL_EXTRA_RESERVED_VRAM
 
@@ -1384,7 +1392,7 @@ class LlamaCPPSubprocessNode(comfy_io.ComfyNode):
         current_config = {
             "exe": exe_path, "model": m_path, "mmproj": mm_path, "ctx": ctx_size, "ctx_q": context_quantization,
             "mem": memory_mode, "gpu": gpu_layers, "moe": n_cpu_moe_layers, "moe_cache_mib": moe_cache_mib,
-            "ffn_cpu": n_cpu_ffn_layers,
+            "ffn_cpu": n_cpu_ffn_layers, "no_mmproj_offload": no_mmproj_offload,
             "args": extra_cli_args, "reasoning": reasoning, "flash_attn": flash_attention,
             "batch": batch_size, "np": parallel_requests, "no_mmap": no_mmap, "no_warmup": no_warmup, 
             "mlock": mlock, "fitt": fit_target_mib, "ot": override_tensor,
@@ -1442,7 +1450,12 @@ class LlamaCPPSubprocessNode(comfy_io.ComfyNode):
             if context_quantization and context_quantization != "none":
                 cmd.extend(["--cache-type-k", context_quantization, "--cache-type-v", context_quantization])
             
-            if mm_path: cmd.extend(["--mmproj", mm_path])
+            if mm_path:
+                cmd.extend(["--mmproj", mm_path])
+                # Держать Vision-проектор в RAM (CPU), не выгружая его в VRAM.
+                # Передаем только при наличии mmproj — без него флагу нечего офлоадить.
+                if no_mmproj_offload:
+                    cmd.extend(["--no-mmproj-offload"])
             if spec_type and spec_type != "none":
                 cmd.extend(["--spec-type", spec_type])
                 
